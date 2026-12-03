@@ -3,7 +3,7 @@ name = "SigmaOS-mint-event-handler"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "Event handler for SigmaOS inspired by Linux Mint"
+description = "Event handler for SigmaOS SigmaOS-native component"
 upstream = []
 
 [contract]

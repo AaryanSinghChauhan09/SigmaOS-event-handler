@@ -1,6 +1,6 @@
 # SigmaOS-mint-event-handler
 
-Event handler for SigmaOS inspired by Linux Mint
+Event handler for SigmaOS SigmaOS-native component
 
 - **Category:** Utilities
 - **Engine:** event_handler

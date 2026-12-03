@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: GPL-3.0-or-later
 //! SigmaOS-mint-event-handler: mint event handler component model.
 //!
 //! Real implementation: handlers, events, validation, deterministic storage.
