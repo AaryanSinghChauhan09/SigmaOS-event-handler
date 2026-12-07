@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use mint_event_handler::{Event, Handler, MintEventHandler};
+use event_handler::{Event, EventHandlerStore, Handler};
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
     eprintln!("sigmaos-event-handler: {msg}");
@@ -81,7 +81,7 @@ fn main() -> ExitCode {
         Ok(v) => v,
         Err(code) => return code,
     };
-    let mut store = match MintEventHandler::load_from(&path) {
+    let mut store = match EventHandlerStore::load_from(&path) {
         Ok(s) => s,
         Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
     };

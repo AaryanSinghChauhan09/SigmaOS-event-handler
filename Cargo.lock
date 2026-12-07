@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "SigmaOS-mint-event-handler"
+name = "SigmaOS-event-handler"
 version = "0.1.0"

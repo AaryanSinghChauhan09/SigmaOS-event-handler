@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-mint-event-handler: mint event handler component model.
+//! SigmaOS-event-handler: event-handler component model.
 //!
 //! Real implementation: handlers, events, validation, deterministic storage.
 //! Replaces the placeholder stub.
@@ -24,7 +24,7 @@ pub struct Event {
 }
 
 #[derive(Debug)]
-pub enum MintEventHandlerError {
+pub enum EventHandlerError {
     EmptyHandlerName,
     DuplicateHandler(String),
     EmptyEventSubject,
@@ -32,7 +32,7 @@ pub enum MintEventHandlerError {
     CorruptLine(usize),
 }
 
-impl fmt::Display for MintEventHandlerError {
+impl fmt::Display for EventHandlerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EmptyHandlerName => write!(f, "handler name must not be empty"),
@@ -44,15 +44,15 @@ impl fmt::Display for MintEventHandlerError {
     }
 }
 
-impl std::error::Error for MintEventHandlerError {}
+impl std::error::Error for EventHandlerError {}
 
-pub struct MintEventHandler {
+pub struct EventHandlerStore {
     pub name: String,
     handlers: BTreeMap<String, Handler>,
     events: BTreeMap<String, Event>,
 }
 
-impl MintEventHandler {
+impl EventHandlerStore {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -61,13 +61,13 @@ impl MintEventHandler {
         }
     }
 
-    pub fn add_handler(&mut self, item: Handler) -> Result<(), MintEventHandlerError> {
+    pub fn add_handler(&mut self, item: Handler) -> Result<(), EventHandlerError> {
         if item.name.trim().is_empty() {
-            return Err(MintEventHandlerError::EmptyHandlerName);
+            return Err(EventHandlerError::EmptyHandlerName);
         }
         let id = item.id.clone();
         if self.handlers.contains_key(&id) {
-            return Err(MintEventHandlerError::DuplicateHandler(id.clone()));
+            return Err(EventHandlerError::DuplicateHandler(id.clone()));
         }
         self.handlers.insert(id, item);
         Ok(())
@@ -81,9 +81,9 @@ impl MintEventHandler {
         self.handlers.get(id)
     }
 
-    pub fn add_event(&mut self, event: Event) -> Result<(), MintEventHandlerError> {
+    pub fn add_event(&mut self, event: Event) -> Result<(), EventHandlerError> {
         if event.subject.trim().is_empty() {
-            return Err(MintEventHandlerError::EmptyEventSubject);
+            return Err(EventHandlerError::EmptyEventSubject);
         }
         self.events.insert(event.id.clone(), event);
         Ok(())
@@ -137,15 +137,15 @@ impl MintEventHandler {
 
     /// Load items and events previously written by `save_to`.
     /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, MintEventHandlerError> {
+    pub fn load_from(path: &std::path::Path) -> Result<Self, EventHandlerError> {
         let mut store = Self::new("default");
         let text = match std::fs::read_to_string(path) {
             Ok(t) => t,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(MintEventHandlerError::Io(e)),
+            Err(e) => return Err(EventHandlerError::Io(e)),
         };
         for (lineno, line) in text.lines().enumerate() {
-            let bad = || MintEventHandlerError::CorruptLine(lineno + 1);
+            let bad = || EventHandlerError::CorruptLine(lineno + 1);
             let fields: Vec<&str> = line.split('\t').collect();
             match fields.as_slice() {
                 ["M", id, name, kind, detail] => {
@@ -191,15 +191,15 @@ mod tests {
 
     #[test]
     fn test_create() {
-        let m = MintEventHandler::new("MintEventHandler");
-        assert_eq!(m.name, "MintEventHandler");
+        let m = EventHandlerStore::new("EventHandlerStore");
+        assert_eq!(m.name, "EventHandlerStore");
         assert_eq!(m.handler_count(), 0);
         assert_eq!(m.event_count(), 0);
     }
 
     #[test]
     fn test_add_handler() {
-        let mut m = MintEventHandler::new("MintEventHandler");
+        let mut m = EventHandlerStore::new("EventHandlerStore");
         m.add_handler(sample_handler("a1", "Alpha")).unwrap();
         assert_eq!(m.handler_count(), 1);
         assert!(m.get_handler("a1").is_some());
@@ -207,20 +207,20 @@ mod tests {
 
     #[test]
     fn test_empty_name_rejected() {
-        let mut m = MintEventHandler::new("MintEventHandler");
+        let mut m = EventHandlerStore::new("EventHandlerStore");
         assert!(m.add_handler(sample_handler("x", "   ")).is_err());
     }
 
     #[test]
     fn test_duplicate_rejected() {
-        let mut m = MintEventHandler::new("MintEventHandler");
+        let mut m = EventHandlerStore::new("EventHandlerStore");
         m.add_handler(sample_handler("x", "One")).unwrap();
         assert!(m.add_handler(sample_handler("x", "Two")).is_err());
     }
 
     #[test]
     fn test_event_validation() {
-        let mut m = MintEventHandler::new("MintEventHandler");
+        let mut m = EventHandlerStore::new("EventHandlerStore");
         let bad = Event {
             id: "e1".into(),
             subject: "".into(),

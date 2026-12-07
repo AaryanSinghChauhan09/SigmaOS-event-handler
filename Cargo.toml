@@ -1,10 +1,10 @@
 [package]
-name = "SigmaOS-mint-event-handler"
+name = "SigmaOS-event-handler"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "SigmaOS mint-event-handler component"
+description = "SigmaOS event-handler component"
 
 [lib]
-name = "mint_event_handler"
+name = "event_handler"
 path = "src/lib.rs"
