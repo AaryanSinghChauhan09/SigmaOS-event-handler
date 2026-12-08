@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-event-handler — udev rule engine.
 //!
 //! Parses udev rules files, compiles match keys (SUBSYSTEM, KERNEL,
