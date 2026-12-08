@@ -1,240 +1,267 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-event-handler: event-handler component model.
+//! SigmaOS-event-handler — udev rule engine.
 //!
-//! Real implementation: handlers, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Parses udev rules files, compiles match keys (SUBSYSTEM, KERNEL,
+//! ATTR{...}, ENV{...}, modalias) and assignments (NAME, SYMLINK,
+//! RUN, MODE, GROUP, TAG), and evaluates rules against device events.
 
 use std::collections::BTreeMap;
-use std::fmt;
+use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Handler {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+pub enum Op {
+    Eq,     // ==
+    Ne,     // !=
+    Add,    // +=
+    Assign, // =
+    Remove, // -=
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
+#[derive(Debug, Clone)]
+pub struct Rule {
+    pub file: String,
+    pub line_no: usize,
+    pub matches: Vec<(String, Op, String)>,
+    pub assigns: Vec<(String, Op, String)>,
 }
 
-#[derive(Debug)]
-pub enum EventHandlerError {
-    EmptyHandlerName,
-    DuplicateHandler(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
+/// Parse udev rules text (comments, line continuations).
+pub fn parse_rules(text: &str, file: &str) -> Vec<Rule> {
+    // handle \ continuations
+    let mut rules = Vec::new();
+    let mut line_no = 0usize;
+    let mut pending = String::new();
+    for raw in text.lines() {
+        line_no += 1;
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.ends_with('\\') {
+            pending.push_str(line.trim_end_matches('\\').trim());
+            pending.push(' ');
+            continue;
+        }
+        pending.push_str(line);
+        let full = std::mem::take(&mut pending);
+        if let Some(rule) = parse_rule_line(&full, file, line_no) {
+            rules.push(rule);
+        }
+    }
+    rules
 }
 
-impl fmt::Display for EventHandlerError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyHandlerName => write!(f, "handler name must not be empty"),
-            Self::DuplicateHandler(id) => write!(f, "duplicate handler {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
-        }
-    }
-}
-
-impl std::error::Error for EventHandlerError {}
-
-pub struct EventHandlerStore {
-    pub name: String,
-    handlers: BTreeMap<String, Handler>,
-    events: BTreeMap<String, Event>,
-}
-
-impl EventHandlerStore {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            handlers: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
-    }
-
-    pub fn add_handler(&mut self, item: Handler) -> Result<(), EventHandlerError> {
-        if item.name.trim().is_empty() {
-            return Err(EventHandlerError::EmptyHandlerName);
-        }
-        let id = item.id.clone();
-        if self.handlers.contains_key(&id) {
-            return Err(EventHandlerError::DuplicateHandler(id.clone()));
-        }
-        self.handlers.insert(id, item);
-        Ok(())
-    }
-
-    pub fn handler_count(&self) -> usize {
-        self.handlers.len()
-    }
-
-    pub fn get_handler(&self, id: &str) -> Option<&Handler> {
-        self.handlers.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), EventHandlerError> {
-        if event.subject.trim().is_empty() {
-            return Err(EventHandlerError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn handlers(&self) -> impl Iterator<Item = &Handler> {
-        self.handlers.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.handlers.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, EventHandlerError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(EventHandlerError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || EventHandlerError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_handler(Handler {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
+/// Parse a single rule line into matches + assigns.
+fn parse_rule_line(line: &str, file: &str, line_no: usize) -> Option<Rule> {
+    let mut matches = Vec::new();
+    let mut assigns = Vec::new();
+    // tokenize respecting quotes
+    let tokens = tokenize(line);
+    for tok in tokens {
+        // match ops: ==, != ; assign ops: =, +=, -=
+        for (op_str, op) in [
+            ("==", Op::Eq),
+            ("!=", Op::Ne),
+            ("+=", Op::Add),
+            ("-=", Op::Remove),
+            ("=", Op::Assign),
+        ] {
+            if let Some((k, v)) = tok.split_once(op_str) {
+                // ATTR{/foo/bar}="val" form: key may be ATTR{x}
+                let key = k.trim().to_string();
+                let val = v.trim_matches('"').to_string();
+                if key.is_empty() {
+                    continue;
                 }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
+                match op {
+                    Op::Eq | Op::Ne => matches.push((key, op, val)),
+                    _ => assigns.push((key, op, val)),
                 }
-                _ => return Err(bad()),
+                break;
             }
         }
-        Ok(store)
     }
+    if matches.is_empty() && assigns.is_empty() {
+        return None;
+    }
+    Some(Rule {
+        file: file.to_string(),
+        line_no,
+        matches,
+        assigns,
+    })
+}
+
+/// Tokenize a rule line, respecting double quotes.
+fn tokenize(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quote = false;
+    for c in line.chars() {
+        match c {
+            '"' => {
+                in_quote = !in_quote;
+            }
+            c if c.is_whitespace() && !in_quote => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            _ => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    // udev separates assignments with commas — strip trailing comma from each token
+    out.into_iter()
+        .map(|t| t.trim_end_matches(',').to_string())
+        .collect()
+}
+
+/// Device event context: key→value environment for matching.
+pub type DeviceEnv = BTreeMap<String, String>;
+
+/// Does a rule match a device env?
+pub fn rule_matches(rule: &Rule, env: &DeviceEnv) -> bool {
+    for (key, op, val) in &rule.matches {
+        let actual = env.get(key);
+        let m = match op {
+            Op::Eq => actual.map(|a| pattern_match(val, a)).unwrap_or(false),
+            Op::Ne => !actual.map(|a| pattern_match(val, a)).unwrap_or(false),
+            _ => false, // match ops only use == and !=
+        };
+        if !m {
+            return false;
+        }
+    }
+    true
+}
+
+/// udev-style pattern match: * and ? wildcards.
+pub fn pattern_match(pattern: &str, value: &str) -> bool {
+    if pattern == "*" {
+        return true;
+    }
+    // simple glob: * matches any seq, ? matches one char
+    fn rec(p: &[u8], v: &[u8]) -> bool {
+        if p.is_empty() {
+            return v.is_empty();
+        }
+        match p[0] {
+            b'*' => (0..=v.len()).any(|i| rec(&p[1..], &v[i..])),
+            b'?' => !v.is_empty() && rec(&p[1..], &v[1..]),
+            c => !v.is_empty() && v[0] == c && rec(&p[1..], &v[1..]),
+        }
+    }
+    rec(pattern.as_bytes(), value.as_bytes())
+}
+
+/// Load all rules from a dir (sorted by filename).
+pub fn load_dir(dir: &Path) -> Vec<Rule> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    let mut files: Vec<_> = rd
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".rules"))
+        .collect();
+    files.sort_by_key(|e| e.file_name());
+    for f in files {
+        if let Ok(t) = std::fs::read_to_string(f.path()) {
+            out.extend(parse_rules(&t, &f.path().to_string_lossy()));
+        }
+    }
+    out
+}
+
+/// Apply matching rules to a device env → resulting assignments.
+pub fn evaluate(rules: &[Rule], env: &DeviceEnv) -> Vec<(String, String)> {
+    let mut result: BTreeMap<String, String> = BTreeMap::new();
+    for rule in rules {
+        if !rule_matches(rule, env) {
+            continue;
+        }
+        for (k, op, v) in &rule.assigns {
+            match op {
+                Op::Assign => {
+                    result.insert(k.clone(), v.clone());
+                }
+                Op::Add => {
+                    let cur = result.entry(k.clone()).or_default();
+                    if !cur.is_empty() {
+                        cur.push(' ');
+                    }
+                    cur.push_str(v);
+                }
+                Op::Remove => {
+                    result.remove(k);
+                }
+                _ => {}
+            }
+        }
+    }
+    result.into_iter().collect()
+}
+
+/// Find rules matching a device (for debugging).
+pub fn trace(rules: &[Rule], env: &DeviceEnv) -> Vec<usize> {
+    rules
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| rule_matches(r, env))
+        .map(|(i, _)| i)
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_handler(id: &str, name: &str) -> Handler {
-        Handler {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn parse_basic_rule() {
+        let t = "SUBSYSTEM==\"block\", KERNEL==\"sd*\", NAME=\"disk/%k\"\n# comment\nACTION==\"add\", RUN+=\"/bin/echo hi\"\n";
+        let rules = parse_rules(t, "test.rules");
+        assert_eq!(rules.len(), 2);
+        assert_eq!(rules[0].matches.len(), 2);
+        assert_eq!(rules[0].assigns.len(), 1);
+        assert_eq!(rules[1].assigns[0].1, Op::Add);
     }
 
     #[test]
-    fn test_create() {
-        let m = EventHandlerStore::new("EventHandlerStore");
-        assert_eq!(m.name, "EventHandlerStore");
-        assert_eq!(m.handler_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn continuation_lines() {
+        let t = "SUBSYSTEM==\"net\", \\\n KERNEL==\"eth*\", \\\n NAME=\"net/%k\"\n";
+        let rules = parse_rules(t, "t");
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].matches.len(), 2);
     }
 
     #[test]
-    fn test_add_handler() {
-        let mut m = EventHandlerStore::new("EventHandlerStore");
-        m.add_handler(sample_handler("a1", "Alpha")).unwrap();
-        assert_eq!(m.handler_count(), 1);
-        assert!(m.get_handler("a1").is_some());
+    fn glob_match() {
+        assert!(pattern_match("sd*", "sda"));
+        assert!(pattern_match("sd?", "sda"));
+        assert!(!pattern_match("sd?", "sdab"));
+        assert!(pattern_match("*", "anything"));
     }
 
     #[test]
-    fn test_empty_name_rejected() {
-        let mut m = EventHandlerStore::new("EventHandlerStore");
-        assert!(m.add_handler(sample_handler("x", "   ")).is_err());
+    fn rule_evaluation() {
+        let t = "SUBSYSTEM==\"input\", KERNEL==\"event*\", MODE=\"0660\", GROUP=\"input\"\n";
+        let rules = parse_rules(t, "t");
+        let mut env = DeviceEnv::new();
+        env.insert("SUBSYSTEM".into(), "input".into());
+        env.insert("KERNEL".into(), "event3".into());
+        let out = evaluate(&rules, &env);
+        assert!(out.iter().any(|(k, v)| k == "MODE" && v == "0660"));
+        assert!(out.iter().any(|(k, v)| k == "GROUP" && v == "input"));
     }
 
     #[test]
-    fn test_duplicate_rejected() {
-        let mut m = EventHandlerStore::new("EventHandlerStore");
-        m.add_handler(sample_handler("x", "One")).unwrap();
-        assert!(m.add_handler(sample_handler("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = EventHandlerStore::new("EventHandlerStore");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn non_matching() {
+        let t = "SUBSYSTEM==\"block\", NAME=\"x\"\n";
+        let rules = parse_rules(t, "t");
+        let mut env = DeviceEnv::new();
+        env.insert("SUBSYSTEM".into(), "net".into());
+        assert!(evaluate(&rules, &env).is_empty());
     }
 }
