@@ -1,6 +1,6 @@
 ---
 name: sigmaos-event-handler-maintenance
-description: Maintain SigmaOS-event-handler (system): Event handler for SigmaOS
+description: "Maintain SigmaOS-event-handler (system): Event handler for SigmaOS"
 ---
 
 # SigmaOS-event-handler Maintenance & Parity Skill
