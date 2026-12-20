@@ -1,6 +1,6 @@
 # SigmaOS-event-handler
 
-Event handler for SigmaOS SigmaOS-native component
+Event handler for SigmaOS.
 
 ## Overview
 
