@@ -7,7 +7,7 @@ description = "Event handler for SigmaOS"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-event-handler"]
 depends_on = ["SigmaOS-system"]
 
 [maturity]
