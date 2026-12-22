@@ -6,7 +6,7 @@ Event handler for SigmaOS
 
 SigmaOS-event-handler is a SigmaOS component. **Language:** rust · **Tier:** 2 · **Stability:** beta
 
-**Provides:** `component`
+**Provides:** `sigmaos-event-handler`
 
 **Depends on:** `SigmaOS-system`
 
